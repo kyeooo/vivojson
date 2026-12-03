@@ -54,6 +54,25 @@ https://gcore.jsdelivr.net/gh/<user>/vivojson@main/data/photos.json
 
 `cover` 来自 vivo 列表接口（服务端生成的缩略封面，带宽高，适合瀑布流布局免加载图片）；`images` 是详情接口的原图列表。
 
+## 图片双地址：`images` 与 `imagesBak`
+
+每张图有两个地址，一一对应（下标相同）：
+
+- **`images[i]`**：vivo 源站原图 —— 直连最快（国内实测 100–700ms）
+- **`imagesBak[i]`**：本仓库的备份文件，经 jsDelivr 分发 —— 速度稍慢，但 **vivo 链接失效/相册删除后依然可用**
+
+推荐下游这样消费：优先请求 `images[i]`，失败（404/超时）时回退 `imagesBak[i]`。前端示例：
+
+```js
+function imgSrc(post, i) {
+  return post.images[i] || post.imagesBak[i];
+}
+// <img> 的 onerror 回退:
+// <img src={img.src} onerror={e => { e.target.src = post.imagesBak[i]; }} />
+```
+
+备份文件在 `data/images/<postId>/<序号>.<扩展名>`，由 Actions 每次同步时自动增量下载。
+
 ## 使用
 
 1. 在仓库 Settings → Secrets 添加 `VIVO_USER_ID`（vivo 相册分享链接里的用户 ID）

@@ -144,6 +144,10 @@ async function pool(items, limit, fn) {
 }
 
 // 封面信息（url/宽高）来自列表接口，供瀑布流布局免加载图片使用
+// images 是 vivo 原图地址（快），imagesBak 是仓库备份的 CDN 地址（稳），
+// 下游先请求 images，失败时回退到 imagesBak
+const BAK_CDN = "https://fastly.jsdelivr.net/gh/kyeooo/vivojson@main/data/images";
+
 function slimPost(post, detail) {
   const cover = post.image
     ? {
@@ -152,6 +156,7 @@ function slimPost(post, detail) {
         height: post.image.height,
       }
     : null;
+  const images = detail?.images || post.images || [];
   return {
     postId: String(post.postId),
     title: detail?.postTitle || post.postTitle || "",
@@ -159,7 +164,10 @@ function slimPost(post, detail) {
     userNick: detail?.userNick || post.userNick || "",
     imageCount: post.imageCount ?? detail?.images?.length ?? 0,
     cover,
-    images: detail?.images || post.images || [],
+    images,
+    imagesBak: images.map(
+      (u, i) => `${BAK_CDN}/${post.postId}/${i + 1}${extFromUrl(u)}`
+    ),
   };
 }
 
