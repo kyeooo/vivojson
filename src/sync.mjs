@@ -127,6 +127,22 @@ async function backupImages(postId, urls) {
 
 // ---------- 组装 ----------
 
+// 并发池: 限制并发数地遍历 items (vivo 接口实测串行 ~300ms/次,
+// 并发 8 可把全量详情/图片备份耗时压到原来的几分之一)
+async function pool(items, limit, fn) {
+  let i = 0;
+  const workers = Array.from(
+    { length: Math.min(limit, items.length) },
+    async () => {
+      while (i < items.length) {
+        const idx = i++;
+        await fn(items[idx], idx);
+      }
+    }
+  );
+  await Promise.all(workers);
+}
+
 // 封面信息（url/宽高）来自列表接口，供瀑布流布局免加载图片使用
 function slimPost(post, detail) {
   const cover = post.image
@@ -176,12 +192,13 @@ async function main() {
   console.log(`📊 列表共 ${listPosts.length} 帖: 新 ${newPosts.length}, 旧 ${oldPosts.length}`);
 
   const result = [];
-  for (const post of newPosts) {
+  // 并发抓取新帖详情 (8 并发, 结果按原顺序写入)
+  const slimmed = new Array(newPosts.length);
+  await pool(newPosts, 8, async (post, idx) => {
     const detail = await fetchPostDetail(String(post.postId));
-    const slim = slimPost(post, detail);
-    if (slim.images.length > 0) await backupImages(slim.postId, slim.images);
-    result.push(slim);
-  }
+    slimmed[idx] = slimPost(post, detail);
+  });
+  result.push(...slimmed);
   // 旧帖复用缓存, 保持列表接口的顺序
   for (const post of listPosts) {
     const id = String(post.postId);
@@ -193,13 +210,20 @@ async function main() {
 
   // 列表里有但缓存丢失的旧帖, 补一次详情, 避免数据蒸发
   const lost = oldPosts.filter((p) => !cachedById.has(String(p.postId)));
-  for (const post of lost) {
+  const lostSlim = new Array(lost.length);
+  await pool(lost, 8, async (post, idx) => {
     const detail = await fetchPostDetail(String(post.postId));
-    const slim = slimPost(post, detail);
-    if (slim.images.length > 0) await backupImages(slim.postId, slim.images);
+    lostSlim[idx] = slimPost(post, detail);
+  });
+  for (const slim of lostSlim) {
     result.push(slim);
     console.log(`🔁 缓存丢失, 重新抓取: ${slim.postId}`);
   }
+
+  // 并发备份图片 (4 并发 × 已存在自动跳过; 幂等, 也能补上上次漏备的)
+  await pool(result.filter((p) => p.images.length > 0), 4, (p) =>
+    backupImages(p.postId, p.images)
+  );
 
   const payload = {
     updatedAt: new Date().toISOString(),
