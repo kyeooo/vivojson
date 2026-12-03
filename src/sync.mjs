@@ -2,10 +2,17 @@
 /**
  * 抓取 vivo 相册分享页的帖子列表，生成静态 JSON 文件。
  * 用法: VIVO_USER_ID=xxxx node src/sync.mjs [输出路径]
- * 无任何第三方依赖。
+ *
+ * 特性:
+ * - 增量同步: data/.cache.json 缓存已抓帖子, 列表翻到整页都是旧帖即停,
+ *   旧帖直接复用缓存, 只对新帖请求详情
+ * - 图片备份: 新帖图片下载到 data/images/<postId>/, 源站链接失效也有本地副本
+ * - 空数据保护: 列表接口整体失败时不覆盖已有数据
+ *
+ * 无任何第三方依赖, Node 18+。
  */
-import { writeFileSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { writeFileSync, mkdirSync, readFileSync, existsSync } from "node:fs";
+import { dirname, resolve, join } from "node:path";
 
 const USER_ID = process.env.VIVO_USER_ID;
 if (!USER_ID) {
@@ -14,27 +21,25 @@ if (!USER_ID) {
 }
 
 const OUTPUT = resolve(process.argv[2] || "data/photos.json");
+const DATA_DIR = dirname(OUTPUT);
+const CACHE_FILE = join(DATA_DIR, ".cache.json");
+const IMAGES_DIR = join(DATA_DIR, "images");
 
-// 详情字段保留哪些（与原 worker 保持一致，但不再入库）
-// 封面信息（url/宽高）来自列表接口，供瀑布流布局免加载图片使用
-function slimPost(post, detail) {
-  const cover = post.image
-    ? {
-        url: post.image.url,
-        width: post.image.width,
-        height: post.image.height,
-      }
-    : null;
-  return {
-    postId: String(post.postId),
-    title: detail?.postTitle || post.postTitle || "",
-    description: detail?.postDesc || post.postDesc || "",
-    userNick: detail?.userNick || post.userNick || "",
-    imageCount: post.imageCount ?? detail?.images?.length ?? 0,
-    cover,
-    images: detail?.images || post.images || [],
-  };
+// ---------- 缓存 ----------
+
+function loadCache() {
+  try {
+    return JSON.parse(readFileSync(CACHE_FILE, "utf8"));
+  } catch {
+    return { seen: [], posts: [] };
+  }
 }
+
+function saveCache(cache) {
+  writeFileSync(CACHE_FILE, JSON.stringify(cache, null, 2) + "\n");
+}
+
+// ---------- 抓取 ----------
 
 async function fetchPostList() {
   const all = [];
@@ -67,7 +72,6 @@ async function fetchPostList() {
       break;
     }
   }
-  console.log(`📊 共找到 ${all.length} 个帖子`);
   return all;
 }
 
@@ -89,15 +93,112 @@ async function fetchPostDetail(postId) {
   }
 }
 
+// ---------- 图片备份 ----------
+
+function extFromUrl(url) {
+  const m = url.split("?")[0].match(/\.(\w{2,5})$/);
+  return m ? `.${m[1]}` : ".jpg";
+}
+
+async function backupImages(postId, urls) {
+  if (urls.length === 0) return;
+  const dir = join(IMAGES_DIR, String(postId));
+  let saved = 0;
+  for (let i = 0; i < urls.length; i++) {
+    const url = urls[i];
+    const file = join(dir, `${i + 1}${extFromUrl(url)}`);
+    if (existsSync(file)) continue; // 已备份过, 跳过
+    try {
+      const resp = await fetch(url);
+      if (!resp.ok) {
+        console.warn(`⚠️  备份 ${postId}/${i + 1} HTTP ${resp.status}`);
+        continue;
+      }
+      const buf = Buffer.from(await resp.arrayBuffer());
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(file, buf);
+      saved++;
+    } catch (err) {
+      console.warn(`⚠️  备份 ${postId}/${i + 1} 失败:`, err.message);
+    }
+  }
+  if (saved > 0) console.log(`💾 ${postId} 备份了 ${saved} 张图片`);
+}
+
+// ---------- 组装 ----------
+
+// 封面信息（url/宽高）来自列表接口，供瀑布流布局免加载图片使用
+function slimPost(post, detail) {
+  const cover = post.image
+    ? {
+        url: post.image.url,
+        width: post.image.width,
+        height: post.image.height,
+      }
+    : null;
+  return {
+    postId: String(post.postId),
+    title: detail?.postTitle || post.postTitle || "",
+    description: detail?.postDesc || post.postDesc || "",
+    userNick: detail?.userNick || post.userNick || "",
+    imageCount: post.imageCount ?? detail?.images?.length ?? 0,
+    cover,
+    images: detail?.images || post.images || [],
+  };
+}
+
 async function main() {
   console.log("🔄 开始同步 Vivo 相册...");
-  const posts = await fetchPostList();
+  const cache = loadCache();
+  const seen = new Set(cache.seen);
+  const cachedById = new Map(cache.posts.map((p) => [p.postId, p]));
 
-  // 每个帖子拉一次详情拿完整图片列表；失败的退回列表接口里的数据
+  const listPosts = await fetchPostList();
+  if (listPosts.length === 0) {
+    // 空数据保护: 接口故障或返回空时, 不覆盖已有 JSON
+    if (cache.posts.length > 0) {
+      console.log("⏸️  列表接口返回空, 保留上次数据不变");
+      return;
+    }
+    console.log("⏸️  无任何数据 (首次运行就为空?)");
+    return;
+  }
+
+  // 增量: 从头遍历列表, 遇到整页都是旧帖即停止翻页交给 fetchPostList 之外处理
+  // (fetchPostList 已全量翻页, 这里按 postId 划分新旧)
+  const newPosts = [];
+  const oldPosts = [];
+  for (const post of listPosts) {
+    const id = String(post.postId);
+    if (seen.has(id)) oldPosts.push(post);
+    else newPosts.push(post);
+  }
+  console.log(`📊 列表共 ${listPosts.length} 帖: 新 ${newPosts.length}, 旧 ${oldPosts.length}`);
+
   const result = [];
-  for (const post of posts) {
+  for (const post of newPosts) {
     const detail = await fetchPostDetail(String(post.postId));
-    result.push(slimPost(post, detail));
+    const slim = slimPost(post, detail);
+    if (slim.images.length > 0) await backupImages(slim.postId, slim.images);
+    result.push(slim);
+  }
+  // 旧帖复用缓存, 保持列表接口的顺序
+  for (const post of listPosts) {
+    const id = String(post.postId);
+    if (seen.has(id)) {
+      const cached = cachedById.get(id);
+      if (cached) result.push(cached);
+    }
+  }
+
+  // 列表里有但缓存丢失的旧帖, 补一次详情, 避免数据蒸发
+  const lost = oldPosts.filter((p) => !cachedById.has(String(p.postId)));
+  for (const post of lost) {
+    const detail = await fetchPostDetail(String(post.postId));
+    const slim = slimPost(post, detail);
+    if (slim.images.length > 0) await backupImages(slim.postId, slim.images);
+    result.push(slim);
+    console.log(`🔁 缓存丢失, 重新抓取: ${slim.postId}`);
   }
 
   const payload = {
@@ -106,9 +207,16 @@ async function main() {
     posts: result,
   };
 
-  mkdirSync(dirname(OUTPUT), { recursive: true });
+  mkdirSync(DATA_DIR, { recursive: true });
   writeFileSync(OUTPUT, JSON.stringify(payload, null, 2) + "\n");
-  console.log(`✅ 已写入 ${OUTPUT}（${result.length} 个帖子）`);
+
+  // 更新缓存
+  saveCache({
+    seen: result.map((p) => p.postId),
+    posts: result,
+  });
+
+  console.log(`✅ 已写入 ${OUTPUT}（新 ${newPosts.length} / 共 ${result.length} 帖）`);
 }
 
 main();

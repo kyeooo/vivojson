@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: sync
+  cancel-in-progress: false
+
 jobs:
   sync:
     runs-on: ubuntu-latest
@@ -23,9 +27,9 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add data/photos.json
+          git add data/photos.json data/.cache.json data/images
           if git diff --cached --quiet; then
-            echo "JSON 无变化，跳过提交"
+            echo "无变化，跳过提交"
           else
             git commit -m "chore: sync vivo gallery photos"
             git push
