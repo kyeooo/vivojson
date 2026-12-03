@@ -14,10 +14,11 @@
 https://raw.githubusercontent.com/<user>/vivojson/main/data/photos.json
 ```
 
-或者用 jsDelivr CDN（国内访问更快、带缓存）：
+或者用 jsDelivr 镜像（国内访问更快，`cdn.jsdelivr.net` 主域不稳定，建议用镜像域名）：
 
 ```
-https://cdn.jsdelivr.net/gh/<user>/vivojson@main/data/photos.json
+https://fastly.jsdelivr.net/gh/<user>/vivojson@main/data/photos.json
+https://gcore.jsdelivr.net/gh/<user>/vivojson@main/data/photos.json
 ```
 
 ## JSON 格式
