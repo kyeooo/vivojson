@@ -33,11 +33,19 @@ https://gcore.jsdelivr.net/gh/<user>/vivojson@main/data/photos.json
       "title": "标题",
       "description": "描述",
       "userNick": "昵称",
+      "imageCount": 4,
+      "cover": {
+        "url": "https://...jpg",
+        "width": 598,
+        "height": 449
+      },
       "images": ["https://...jpg"]
     }
   ]
 }
 ```
+
+`cover` 来自 vivo 列表接口（服务端生成的缩略封面，带宽高，适合瀑布流布局免加载图片）；`images` 是详情接口的原图列表。
 
 ## 使用
 

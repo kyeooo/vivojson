@@ -16,12 +16,22 @@ if (!USER_ID) {
 const OUTPUT = resolve(process.argv[2] || "data/photos.json");
 
 // 详情字段保留哪些（与原 worker 保持一致，但不再入库）
+// 封面信息（url/宽高）来自列表接口，供瀑布流布局免加载图片使用
 function slimPost(post, detail) {
+  const cover = post.image
+    ? {
+        url: post.image.url,
+        width: post.image.width,
+        height: post.image.height,
+      }
+    : null;
   return {
     postId: String(post.postId),
     title: detail?.postTitle || post.postTitle || "",
     description: detail?.postDesc || post.postDesc || "",
     userNick: detail?.userNick || post.userNick || "",
+    imageCount: post.imageCount ?? detail?.images?.length ?? 0,
+    cover,
     images: detail?.images || post.images || [],
   };
 }
