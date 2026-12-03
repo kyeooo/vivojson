@@ -13,8 +13,8 @@
 ## 原理
 
 1. GitHub Actions 定时（每 6 小时，可手动触发）运行 `src/sync.mjs`
-2. 脚本抓取 vivo 相册分享接口，拉全量帖子 + 每个帖子的详情（图片列表）
-3. 生成 `data/photos.json`，有变化就自动提交回仓库
+2. 脚本请求 vivo 相册的列表接口翻页（整页都是已缓存旧帖即提前停止），只对**新帖**请求详情接口拿完整图片列表，旧帖复用缓存
+3. 生成 `data/photos.json` 并增量备份图片，有变化就自动提交回仓库
 4. 其它项目直接读这个 JSON：
 
 ```
@@ -72,6 +72,34 @@ function imgSrc(post, i) {
 ```
 
 备份文件在 `data/images/<postId>/<序号>.<扩展名>`，由 Actions 每次同步时自动增量下载。
+
+## 项目结构
+
+```
+vivojson/
+├── .github/workflows/sync.yml   # Actions 定时同步（cron 在此修改）
+├── src/sync.mjs                 # �一的抓取/组装脚本（零依赖）
+├── data/
+│   ├── photos.json              # 对外公开的主产物，其它项目读这个
+│   ├── .cache.json              # 增量缓存（已抓帖子的完整数据），勿手改
+│   └── images/<postId>/N.webp   # 图片本地备份，N 从 1 起，与 images 下标对应
+└── README.md
+```
+
+## 改造指南（后期改这里就行）
+
+| 想做什么 | 改哪里 |
+|---------|--------|
+| 调整同步频率 | `sync.yml` 里的 `cron`（默认每 6 小时） |
+| 换备份 CDN 域名（jsDelivr 主域/镜像变化时） | `sync.mjs` 顶部的 `BAK_CDN` 常量 |
+| 调整抓取/备份并发数 | `sync.mjs` 中 `pool(..., 8/4, ...)` 的第二个参数（vivo 限流就调小） |
+| 增减 JSON 字段 | `sync.mjs` 的 `slimPost()`（注意 `imagesBak` 与 `images` 必须一一对应） |
+| 换输出路径 | `node src/sync.mjs <路径>` 的命令行参数（workflow 里也要同步改） |
+
+两条设计底线，改造时请保持：
+
+1. **`photos.json` 数据只增不减**：列表翻页失败或帖源消失时从 `.cache.json` 补回，宁可多留也不静默丢数据
+2. **`images[i]` 与 `imagesBak[i]` 下标一一对应**：下游的双地址回退逻辑依赖这一点
 
 ## 使用
 

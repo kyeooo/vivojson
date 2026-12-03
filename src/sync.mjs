@@ -41,7 +41,9 @@ function saveCache(cache) {
 
 // ---------- 抓取 ----------
 
-async function fetchPostList() {
+// seenIds: 缓存里已有的帖子 id。整页都是旧帖时提前停止翻页,
+// 增量运行只需请求第一页, 耗时不随帖子总数增长。
+async function fetchPostList(seenIds) {
   const all = [];
   let pageNo = 1;
   while (true) {
@@ -66,6 +68,10 @@ async function fetchPostList() {
       if (!posts || posts.length === 0) break;
       all.push(...posts);
       console.log(`📄 第 ${pageNo} 页: ${posts.length} 个帖子`);
+      if (posts.every((p) => seenIds.has(String(p.postId)))) {
+        console.log("⏹️  整页均为已缓存旧帖, 提前停止翻页");
+        break;
+      }
       pageNo++;
     } catch (err) {
       console.error(`❌ 第 ${pageNo} 页请求失败:`, err);
@@ -177,7 +183,7 @@ async function main() {
   const seen = new Set(cache.seen);
   const cachedById = new Map(cache.posts.map((p) => [p.postId, p]));
 
-  const listPosts = await fetchPostList();
+  const listPosts = await fetchPostList(seen);
   if (listPosts.length === 0) {
     // 空数据保护: 接口故障或返回空时, 不覆盖已有 JSON
     if (cache.posts.length > 0) {
@@ -188,8 +194,8 @@ async function main() {
     return;
   }
 
-  // 增量: 从头遍历列表, 遇到整页都是旧帖即停止翻页交给 fetchPostList 之外处理
-  // (fetchPostList 已全量翻页, 这里按 postId 划分新旧)
+  // 增量: 列表已在 fetchPostList 内提前停止 (整页旧帖即停),
+  // 这里按 postId 划分本轮列表里的新旧帖
   const newPosts = [];
   const oldPosts = [];
   for (const post of listPosts) {
@@ -226,6 +232,17 @@ async function main() {
   for (const slim of lostSlim) {
     result.push(slim);
     console.log(`🔁 缓存丢失, 重新抓取: ${slim.postId}`);
+  }
+
+  // 列表翻页中途失败时, 未翻到的旧帖不在 listPosts 里, 若不补回会被本轮
+  // 覆盖掉 (数据永久丢失)。从缓存补回; 副作用是"在 vivo 真删帖"后 JSON
+  // 里会一直保留该帖 —— 对相册归档场景这是期望行为, 数据只增不减。
+  const inResult = new Set(result.map((p) => p.postId));
+  for (const cached of cache.posts) {
+    if (!inResult.has(cached.postId)) {
+      result.push(cached);
+      console.log(`列表截断, 从缓存补回: ${cached.postId}`);
+    }
   }
 
   // 并发备份图片 (4 并发 × 已存在自动跳过; 幂等, 也能补上上次漏备的)
